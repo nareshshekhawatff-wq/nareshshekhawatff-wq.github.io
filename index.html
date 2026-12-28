@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FF Arena</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#10151f">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--bg:#10151f;--card:#1a2232;--fg:#eef2f8;--mut:#9aa7bd;--acc:#ffb020;--line:#2c374d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px}
+h1{font-size:22px;margin:0;color:var(--acc)} h2{font-size:17px;margin:0 0 4px} h3{font-size:14px;margin:14px 0 4px}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.mut{color:var(--mut);font-size:13px}
+input,select,textarea,button{font:inherit;border-radius:8px;border:1px solid var(--line);padding:10px;width:100%;margin-top:8px;background:var(--bg);color:var(--fg)}
+button{background:var(--acc);color:#1a1200;border:0;font-weight:700}
+button.alt{background:transparent;color:var(--fg);border:1px solid var(--line)}
+header button{width:auto;margin:0;padding:6px 12px}
+table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left}
+.row{display:flex;gap:8px}.row>*{min-width:0;flex:1}
+#msg{position:fixed;left:16px;right:16px;bottom:16px;max-width:488px;margin:auto;background:#fff;color:#111;padding:12px;border-radius:8px}
+</style>
+</head>
+<body>
+<main>
+<header><h1>FF Arena</h1><button class="alt" id="auth">लॉगिन</button></header>
+<p class="mut">Free Fire MAX के फ़्री-एंट्री कस्टम मैच। Garena से जुड़ा ऐप नहीं है।</p>
+<div id="app"></div>
+<p class="mut"><a href="privacy.html" style="color:inherit">प्राइवेसी पॉलिसी</a> · <a href="privacy.html#delete" style="color:inherit">अकाउंट हटाएँ</a></p>
+</main>
+<div id="msg" hidden></div>
+<script type="module">
+// ===== यहाँ अपना Firebase config डालें। खाली रहा तो ऐप डेमो मोड में चलेगा =====
+const CONFIG = { apiKey: "", authDomain: "", projectId: "", appId: "" };
+
+const POINTS = [12,9,8,7,6,5,4,3,2,1], SIZE = {Solo:1, Duo:2, Squad:4}, OPEN_MS = 15*60000;
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const say = t => { const m=$("#msg"); m.textContent=t; m.hidden=false; clearTimeout(say.t); say.t=setTimeout(()=>m.hidden=true,4000); };
+const when = ms => new Date(ms).toLocaleString("hi-IN",{dateStyle:"medium",timeStyle:"short"});
+
+/* ---------- डेमो स्टोर (सिर्फ़ इसी फ़ोन में) ---------- */
+function demoStore(changed){
+  let d = {t:{}, regs:{}, rooms:{}, profile:null}, user=null;
+  try { d = JSON.parse(localStorage.getItem("ffdemo")) || d; } catch {}
+  const save = () => { try { localStorage.setItem("ffdemo", JSON.stringify(d)); } catch {} };
+  return {
+    demo:true,
+    signIn: async()=>{ user={uid:"demo", admin:true}; changed(user); },
+    signOut: async()=>{ user=null; changed(null); },
+    start: ()=>changed(null),
+    profile: async()=>d.profile,
+    saveProfile: async p=>{ d.profile=p; save(); },
+    list: async()=>Object.values(d.t),
+    create: async t=>{ const id="t"+Date.now(); d.t[id]={...t,id,filled:0,results:[]}; save(); },
+    reg: async id=>d.regs[id]||null,
+    regs: async id=>d.regs[id]?[d.regs[id]]:[],
+    join: async(t,r)=>{ if(d.regs[t.id]) throw Error("आप पहले से जुड़े हैं"); if(d.t[t.id].filled>=t.slots) throw Error("स्लॉट भर गए"); d.regs[t.id]={...r,uid:user.uid}; d.t[t.id].filled++; save(); },
+    setRoom: async(id,r)=>{ d.rooms[id]=r; save(); },
+    room: async id=>d.rooms[id]||null,
+    results: async(id,res)=>{ d.t[id].results=res; save(); }
+  };
+}
+
+/* ---------- Firebase स्टोर ---------- */
+async function fireStore(changed){
+  const v="https://www.gstatic.com/firebasejs/10.12.2/";
+  const [A,U,F] = await Promise.all(["app","auth","firestore"].map(n=>import(v+"firebase-"+n+".js")));
+  const app=A.initializeApp(CONFIG), auth=U.getAuth(app), db=F.getFirestore(app);
+  let user=null;
+  const ref=(...p)=>F.doc(db,...p);
+  const get=async(...p)=>{ const s=await F.getDoc(ref(...p)); return s.exists()?s.data():null; };
+  const all=async(...p)=>(await F.getDocs(F.collection(db,...p))).docs.map(x=>({...x.data(),id:x.id}));
+  return {
+    signIn: ()=>U.signInWithPopup(auth,new U.GoogleAuthProvider()),
+    signOut: ()=>U.signOut(auth),
+    start: ()=>U.onAuthStateChanged(auth, async u=>{
+      user = u ? {uid:u.uid} : null;
+      if(u) user.admin = !!(await get("admins",u.uid).catch(()=>null));
+      changed(user);
+    }),
+    profile: ()=>get("users",user.uid),
+    saveProfile: p=>F.setDoc(ref("users",user.uid),p),
+    list: ()=>all("tournaments"),
+    create: t=>F.addDoc(F.collection(db,"tournaments"),{...t,filled:0,results:[]}),
+    reg: id=>get("tournaments",id,"regs",user.uid),
+    regs: id=>all("tournaments",id,"regs"),
+    join: (t,r)=>F.runTransaction(db, async tx=>{
+      const cur=(await tx.get(ref("tournaments",t.id))).data();
+      if(cur.filled>=cur.slots) throw Error("स्लॉट भर गए");
+      tx.update(ref("tournaments",t.id),{filled:cur.filled+1});
+      tx.set(ref("tournaments",t.id,"regs",user.uid),{...r,uid:user.uid});
+      r.uids.forEach(x=>tx.set(ref("tournaments",t.id,"uids",x),{owner:user.uid}));
+    }),
+    setRoom: (id,r)=>F.setDoc(ref("tournaments",id,"secret","room"),r),
+    room: id=>get("tournaments",id,"secret","room"),
+    results: (id,results)=>F.updateDoc(ref("tournaments",id),{results})
+  };
+}
+
+/* ---------- स्क्रीन ---------- */
+let store, me=null;
+const run = fn => async e => { e?.preventDefault(); try { await fn(e); } catch(err){ say(/permission/i.test(err.message) ? "अनुमति नहीं मिली। स्लॉट, समय या UID जाँचें।" : err.message); } };
+
+async function render(){
+  const app=$("#app");
+  $("#auth").textContent = me ? "लॉगआउट" : "लॉगिन";
+  if(!me){ app.innerHTML = `<div class="card">${store.demo?"<b>डेमो मोड:</b> डेटा सिर्फ़ इसी फ़ोन में रहेगा। ":""}मैच देखने और जुड़ने के लिए लॉगिन करें।</div>`; return; }
+  const [p, list] = await Promise.all([store.profile(), store.list()]);
+  list.sort((a,b)=>b.start-a.start);
+  app.innerHTML = `
+  <form class="card" id="prof"><h2>मेरी प्रोफ़ाइल</h2>
+    <input name="ign" placeholder="In-Game Name" required maxlength="30" value="${esc(p?.ign)}">
+    <input name="ffuid" placeholder="Free Fire UID" required inputmode="numeric" pattern="[0-9]{6,14}" value="${esc(p?.ffuid)}">
+    <button>सेव करें</button></form>
+  ${me.admin?`<form class="card" id="new"><h2>एडमिन: नया मैच</h2>
+    <input name="title" placeholder="मैच का नाम" required maxlength="60">
+    <div class="row"><select name="mode"><option>Solo</option><option>Duo</option><option>Squad</option></select>
+    <select name="map"><option>Bermuda</option><option>Purgatory</option><option>Kalahari</option></select></div>
+    <input name="start" type="datetime-local" required>
+    <input name="slots" type="number" min="1" max="50" placeholder="टीम स्लॉट" required>
+    <textarea name="rules" placeholder="नियम" maxlength="500"></textarea>
+    <button>मैच बनाएँ</button></form>`:""}
+  <div id="list">${list.length?"":'<p class="mut">अभी कोई मैच नहीं है।</p>'}</div>`;
+
+  $("#prof").onsubmit = run(async e=>{ await store.saveProfile(Object.fromEntries(new FormData(e.target))); say("प्रोफ़ाइल सेव हुई"); });
+  if(me.admin) $("#new").onsubmit = run(async e=>{
+    const f=Object.fromEntries(new FormData(e.target));
+    await store.create({...f, start:new Date(f.start).getTime(), slots:Number(f.slots)});
+    await render();
+  });
+  for(const t of list) await card(t,p);
+}
+
+async function card(t,p){
+  const el=document.createElement("div"); el.className="card"; $("#list").append(el);
+  const reg=await store.reg(t.id), started=Date.now()>=t.start;
+  el.innerHTML = `<h2>${esc(t.title)}</h2>
+    <div class="mut">${esc(t.mode)} · ${esc(t.map)} · ${esc(when(t.start))}<br>फ़्री एंट्री · स्लॉट ${t.filled}/${t.slots}</div>
+    <p>${esc(t.rules)}</p>`;
+  if(t.results?.length) el.insertAdjacentHTML("beforeend", `<table><tr><th>#</th><th>टीम</th><th>Kills</th><th>Points</th></tr>${t.results.map((r,i)=>`<tr><td>${i+1}</td><td>${esc(r.name)}</td><td>${r.kills}</td><td>${r.points}</td></tr>`).join("")}</table>`);
+
+  if(reg){
+    el.insertAdjacentHTML("beforeend", `<b>आप जुड़ चुके हैं ✔</b><button class="alt">Room ID / Password देखें</button><div></div>`);
+    const b=el.querySelector("button.alt"), out=b.nextElementSibling;
+    b.onclick=run(async()=>{
+      if(Date.now()<t.start-OPEN_MS) return say("Room ID मैच से 15 मिनट पहले दिखेगा");
+      const r=await store.room(t.id);
+      out.innerHTML = r ? `<p>Room ID: <b>${esc(r.id)}</b><br>Password: <b>${esc(r.pass)}</b></p>` : "<p>एडमिन ने अभी Room ID नहीं डाला है।</p>";
+    });
+  } else if(!started && t.filled<t.slots){
+    const n=SIZE[t.mode]-1;
+    const f=document.createElement("form");
+    f.innerHTML = Array.from({length:n},(_,i)=>`<input name="m" required inputmode="numeric" pattern="[0-9]{6,14}" placeholder="साथी ${i+1} का UID">`).join("")+"<button>स्लॉट जॉइन करें</button>";
+    f.onsubmit=run(async()=>{
+      if(!p?.ffuid) return say("पहले प्रोफ़ाइल सेव करें");
+      const uids=[p.ffuid, ...new FormData(f).getAll("m")];
+      if(new Set(uids).size!==uids.length) return say("एक ही UID दो बार डाला है");
+      await store.join(t,{name:p.ign, uids}); say("स्लॉट बुक हो गया"); await render();
+    });
+    el.append(f);
+  }
+
+  if(me.admin){
+    const regs=await store.regs(t.id);
+    const d=document.createElement("details");
+    d.innerHTML=`<summary>एडमिन: Room और रिज़ल्ट</summary>
+      <form class="room"><input name="id" placeholder="Room ID" required><input name="pass" placeholder="Password" required><button>Room सेव करें</button></form>
+      <form class="res">${regs.map((r,i)=>`<h3>${esc(r.name)} <span class="mut">${esc(r.uids.join(", "))}</span></h3>
+        <div class="row"><input name="place${i}" type="number" min="1" placeholder="Rank" required><input name="kills${i}" type="number" min="0" placeholder="Kills" required></div>`).join("")}
+        ${regs.length?"<button>पॉइंट्स टेबल बनाएँ</button>":'<p class="mut">अभी कोई टीम नहीं जुड़ी।</p>'}</form>`;
+    el.append(d);
+    d.querySelector(".room").onsubmit=run(async e=>{ await store.setRoom(t.id,Object.fromEntries(new FormData(e.target))); say("Room सेव हुआ"); });
+    d.querySelector(".res").onsubmit=run(async e=>{
+      const f=new FormData(e.target);
+      const places=regs.map((_,i)=>Number(f.get("place"+i)));
+      if(new Set(places).size!==places.length) return say("दो टीमों की Rank एक जैसी है");
+      const res=regs.map((r,i)=>{ const kills=Number(f.get("kills"+i)); return {name:r.name, kills, points:(POINTS[places[i]-1]||0)+kills}; });
+      res.sort((a,b)=>b.points-a.points||b.kills-a.kills);
+      await store.results(t.id,res); await render();
+    });
+  }
+}
+
+const changed = u => { me=u; render().catch(e=>say(e.message)); };
+store = CONFIG.apiKey ? await fireStore(changed) : demoStore(changed);
+$("#auth").onclick = run(()=> me ? store.signOut() : store.signIn());
+store.start();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
+</script>
+</body>
+</html>
